@@ -92,8 +92,8 @@ export async function POST(request: Request) {
 
       if (!isAdmitted(owner) || device.revokedAt) return apiError("Aparelho ou conta sem acesso", 403);
       if (data.action === "pause") {
-        await tx.smsPilotDevice.update({ where: { id: device.id }, data: { consentVersion: null, selectedBinding: null, lastSeenAt: null,
-          gatewayEnabled: false } });
+        await tx.smsPilotDevice.update({ where: { id: device.id }, data: { consentVersion: null, selectedBinding: null,
+          lastSeenAt: device.gateway ? new Date() : null, gatewayEnabled: false } });
         if (!device.gateway) await cancelPending(tx, device.userId, device.id);
         return apiSuccess({ paused: true });
       }
@@ -107,6 +107,7 @@ export async function POST(request: Request) {
         await updateGatewaySims(tx, device.id, device.userId, data.sims);
         await optOutKnownContacts(tx, device.userId, data.optOuts, now);
         await tx.smsPilotDevice.update({ where: { id: device.id }, data: { gateway: true, gatewayEnabled: true, lastSeenAt: now } });
+        if (device.gatewayPausedRemotely) return apiSuccess({ status: "REMOTE_PAUSED", grant: null });
         allowedBindings = data.sims.map(sim => sim.id);
       } else {
         if (device.gateway) return apiSuccess({ status: "SERVICE_PAUSED", grant: null });

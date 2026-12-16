@@ -106,6 +106,7 @@ model SmsPilotDevice {
   approvedAt      DateTime?
   gateway         Boolean @default(false)
   gatewayEnabled  Boolean @default(false)
+  gatewayPausedRemotely Boolean @default(false)
   createdAt       DateTime @default(now())
   messages        SmsPilotMessage[]
   gatewaySims     SmsGatewaySim[]

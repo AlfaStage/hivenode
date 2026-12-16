@@ -51,8 +51,9 @@ export async function POST(request: Request) {
     if (gateway) {
       const sim = await tx.smsGatewaySim.findFirst({ where: {
         id: data.simId, device: { userId, revokedAt: null, gateway: true },
-      }, include: { device: { select: { id: true, gatewayEnabled: true } } } });
+      }, include: { device: { select: { id: true, gatewayEnabled: true, gatewayPausedRemotely: true } } } });
       if (!sim) return apiError("Chip não encontrado nesta conta", 404);
+      if (sim.device.gatewayPausedRemotely) return apiError("Envio pausado remotamente no painel", 409);
       if (!sim.available || !sim.device.gatewayEnabled) return apiError("O gateway deste chip está pausado ou o SIM está indisponível", 409);
       deviceId = sim.device.id;
       bindingId = sim.id;

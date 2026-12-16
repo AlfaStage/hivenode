@@ -192,6 +192,32 @@ async function main() {
     await request(pilot + "/admin", "POST", { ...approve, bindingId: secondBinding, approvalToken: replacementReview.approvalToken }, login.token);
     check("SMS SIM removal cancels the queue and requires renewed review for the replacement");
 
+    const gatewayPair = await request(pilot, "POST", { action: "pair" }, a.token, 201);
+    const gateway = await request(agent, "POST", { action: "pair", code: gatewayPair.code, label: "Gateway remoto" }, deviceToken, 201);
+    const gatewaySim = randomUUID();
+    const heartbeat = { action: "gateway-sync", consentVersion: "gateway-br-1", optOuts: [],
+      sims: [{ id: gatewaySim, slot: 0, label: "SIM teste remoto", phoneNumber: null }] };
+    const gatewayMessage = { simId: gatewaySim, destination: "+5511888888888", text: "Teste isolado de pausa", consentConfirmed: true };
+    const remotePause = { action: "set-gateway-pause", deviceId: gateway.id, paused: true };
+    await request(agent, "POST", heartbeat, gateway.token);
+    const remoteQueued = await request(sms, "POST", gatewayMessage, apiKey.token, 202, { "Idempotency-Key": randomUUID() });
+    await request(pilot, "POST", remotePause, b.token, 404);
+    await request(pilot, "POST", remotePause, apiKey.token, 401);
+    await request(pilot, "POST", remotePause, a.token);
+    await request(sms, "POST", gatewayMessage, apiKey.token, 409, { "Idempotency-Key": randomUUID() });
+    assert.deepEqual(await request(agent, "POST", heartbeat, gateway.token), { status: "REMOTE_PAUSED", grant: null });
+    const pausedSim = (await request(pilot, "GET", undefined, apiKey.token)).sims.find((sim: { simId: string }) => sim.simId === gatewaySim);
+    assert.equal(pausedSim.enabled, false);
+    assert.equal(pausedSim.online, true);
+    await request(agent, "POST", { action: "pause" }, gateway.token);
+    await request(pilot, "POST", { ...remotePause, paused: false }, a.token);
+    await request(sms, "POST", gatewayMessage, apiKey.token, 409, { "Idempotency-Key": randomUUID() });
+    const resumed = await request(agent, "POST", heartbeat, gateway.token);
+    assert(resumed.grant);
+    assert.equal(JSON.parse(Buffer.from(resumed.grant.payload, "base64url").toString()).id, remoteQueued.message.id);
+    assert.equal((await request(agent, "POST", heartbeat, gateway.token)).grant, null);
+    check("SMS remote pause preserves local pause, tenant boundaries and exactly one queue grant after resuming");
+
     const pending = await request(sms, "POST", smsPayload, a.token, 202, { "Idempotency-Key": randomUUID() });
     await request(adminUser, "PATCH", { smsBetaAccess: false }, login.token);
     await request(agent, "POST", status, node.token, 403);

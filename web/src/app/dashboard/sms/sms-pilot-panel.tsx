@@ -10,12 +10,13 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { gatewayHeartbeatTimeoutMs } from "@/lib/sms-gateway-status";
 import { SmsGatewayContacts } from "./sms-gateway-contacts";
 
 type Binding = { id: string; slot: number; label: string };
 type Destination = { id: string; mask: string };
 type GatewaySim = { simId: string; slot: number; carrier: string; phoneNumber: string | null;
-  deviceLabel: string; deviceId: string; enabled: boolean; online: boolean };
+  deviceLabel: string; deviceId: string; enabled: boolean; online: boolean; pausedRemotely: boolean };
 type Device = {
   id: string; label: string; bindings: Binding[]; lastSeenAt: string | null;
   selectedBinding: string | null; approvedBinding: string | null; pendingBinding: string | null;
@@ -23,6 +24,7 @@ type Device = {
   approvedDestinations: Destination[];
   gateway: boolean;
   gatewayEnabled: boolean;
+  gatewayPausedRemotely: boolean;
 };
 type Message = {
   id: string; maskedDestination: string; state: string; createdAt: string;
@@ -231,7 +233,8 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
                       {sim.phoneNumber ?? `SIM ${sim.slot + 1} · ${sim.carrier}`} · {sim.deviceLabel}{sim.enabled ? "" : " · pausado"}
                     </option>)}
                   </select>
-                  {selectedSim && (selectedSim.online ? (
+                  {selectedSim && (selectedSim.pausedRemotely ? <Notice icon={CirclePause}>Envios pausados no painel.</Notice>
+                    : selectedSim.online ? (
                     <p className="text-xs text-muted-foreground">SIM {selectedSim.slot + 1} · {selectedSim.carrier} · {selectedSim.phoneNumber ?? "número indisponível"}</p>
                   ) : <Notice icon={Smartphone}>{selectedSim.enabled ? "Os envios aguardam o aparelho voltar a se conectar."
                     : "Ative o gateway no Android para voltar a enviar por este chip."}</Notice>)}
@@ -323,13 +326,22 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
                 {overview.devices.map(item => <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-3">
                   <div className="min-w-0">
                     <p className="break-words font-medium">{item.label}</p>
-                    <p className="text-xs text-muted-foreground">{item.gatewayEnabled ? "Gateway ativado" : "Gateway pausado ou aguardando ativação"}</p>
+                    <p className="text-xs text-muted-foreground">{item.gateway && item.gatewayEnabled
+                      ? (item.lastSeenAt && refreshedAt - Date.parse(item.lastSeenAt) < gatewayHeartbeatTimeoutMs ? "Gateway online" : "Gateway offline")
+                      : "Aguardando ativação no Android"}{item.gatewayPausedRemotely && " · Envios pausados no painel"}</p>
+                    {item.lastSeenAt && <p className="text-xs text-muted-foreground">Último contato {new Date(item.lastSeenAt).toLocaleString("pt-BR")}</p>}
                   </div>
-                  <Button variant="outline" size="sm" disabled={busy} onClick={() => {
-                    if (window.confirm("Desvincular este aparelho e cancelar a fila dele?")) void mutate(async () => {
-                      await write(pilot, { action: "revoke-device", deviceId: item.id });
-                    });
-                  }}>Desvincular</Button>
+                  <div className="flex flex-wrap gap-2">
+                    {item.gateway && <Button variant="outline" size="sm" disabled={busy} onClick={() => void mutate(async () => {
+                      await write(pilot, { action: "set-gateway-pause", deviceId: item.id, paused: !item.gatewayPausedRemotely });
+                      setFeedback(item.gatewayPausedRemotely ? "Pausa remota removida." : "Envios pausados. Mensagens ainda na fila vão aguardar.");
+                    })}>{item.gatewayPausedRemotely ? "Retomar envios" : "Pausar envios"}</Button>}
+                    <Button variant="outline" size="sm" disabled={busy} onClick={() => {
+                      if (window.confirm("Desvincular este aparelho e cancelar a fila dele?")) void mutate(async () => {
+                        await write(pilot, { action: "revoke-device", deviceId: item.id });
+                      });
+                    }}>Desvincular</Button>
+                  </div>
                 </li>)}
               </ul>}
               <p className="text-sm text-muted-foreground">No app HiveNode, entre na mesma conta e abra SMS Beta para fazer o vínculo.</p>

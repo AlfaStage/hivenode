@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { apiError, apiSuccess } from "@/lib/api-utils";
 import { visibleNumber } from "@/lib/sms-gateway";
+import { gatewayHeartbeatTimeoutMs } from "@/lib/sms-gateway-status";
 import {
   bindingId, bindingList, cancelPending, consentVersion, destination, hashToken,
   destinationFingerprint, maskPhone, maxApprovedDestinations, opaqueToken, realSendEnabled, reviewedDestinations, withPilotAccess,
@@ -9,6 +10,7 @@ import {
 const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("pair") }),
   z.strictObject({ action: z.literal("revoke-device"), deviceId: z.uuid() }),
+  z.strictObject({ action: z.literal("set-gateway-pause"), deviceId: z.uuid(), paused: z.boolean() }),
   z.strictObject({ action: z.literal("revoke-destination"), deviceId: z.uuid(), destinationId: z.uuid() }),
   z.strictObject({ action: z.literal("issue-key") }),
   z.strictObject({ action: z.literal("revoke-key") }),
@@ -21,7 +23,7 @@ export async function GET(request: Request) {
     const devices = await tx.smsPilotDevice.findMany({ where: { userId, revokedAt: null }, orderBy: { createdAt: "desc" },
       select: { id: true, label: true, bindings: true, approvedBinding: true, pendingBinding: true, approvedAt: true,
         consentVersion: true, selectedBinding: true, lastSeenAt: true, destinationHash: true, destinationMask: true,
-        approvedDestinations: true, gateway: true, gatewayEnabled: true,
+        approvedDestinations: true, gateway: true, gatewayEnabled: true, gatewayPausedRemotely: true,
         gatewaySims: { where: { available: true }, orderBy: { slot: "asc" },
           select: { id: true, label: true, slot: true, encryptedNumber: true } } } });
     const key = role === "API_KEY" ? null : await tx.smsPilotKey.findFirst({
@@ -32,12 +34,14 @@ export async function GET(request: Request) {
       const { id, label, bindings, approvedBinding, pendingBinding, approvedAt, consentVersion, selectedBinding, lastSeenAt, destinationMask } = device;
       return { id, label, bindings, approvedBinding, pendingBinding, approvedAt, consentVersion, selectedBinding, lastSeenAt,
         destinationMask: pendingBinding ? destinationMask : approved[0]?.mask ?? null,
-        approvedDestinations: approved, gateway: device.gateway, gatewayEnabled: device.gatewayEnabled };
+        approvedDestinations: approved, gateway: device.gateway, gatewayEnabled: device.gatewayEnabled,
+        gatewayPausedRemotely: device.gatewayPausedRemotely };
     });
     const sims = devices.flatMap(device => device.gatewaySims.map(sim => ({
       simId: sim.id, slot: sim.slot, carrier: sim.label, phoneNumber: visibleNumber(sim.encryptedNumber),
-      deviceLabel: device.label, deviceId: device.id, enabled: device.gatewayEnabled,
-      online: !!device.lastSeenAt && Date.now() - device.lastSeenAt.getTime() < 45_000,
+      deviceLabel: device.label, deviceId: device.id, enabled: device.gatewayEnabled && !device.gatewayPausedRemotely,
+      pausedRemotely: device.gatewayPausedRemotely,
+      online: device.gatewayEnabled && !!device.lastSeenAt && Date.now() - device.lastSeenAt.getTime() < gatewayHeartbeatTimeoutMs,
     })));
     return apiSuccess({ devices: visibleDevices, sims, key, canApprove: role === "ADMIN", realSendEnabled: realSendEnabled(),
       consentVersion, maxApprovedDestinations });
@@ -64,6 +68,19 @@ export async function POST(request: Request) {
         await cancelPending(tx, userId, data.deviceId);
         await tx.auditLog.create({ data: { actorId: userId, action: "sms_pilot.device_revoke", targetId: data.deviceId } });
         return apiSuccess({ revoked: true });
+      }
+      case "set-gateway-pause": {
+        const device = await tx.smsPilotDevice.findFirst({
+          where: { id: data.deviceId, userId, gateway: true, revokedAt: null },
+          select: { id: true, gatewayPausedRemotely: true },
+        });
+        if (!device) return apiError("Gateway não encontrado", 404);
+        if (device.gatewayPausedRemotely !== data.paused) {
+          await tx.smsPilotDevice.update({ where: { id: device.id }, data: { gatewayPausedRemotely: data.paused } });
+          await tx.auditLog.create({ data: { actorId: userId, targetId: device.id,
+            action: data.paused ? "sms_pilot.gateway_pause" : "sms_pilot.gateway_resume" } });
+        }
+        return apiSuccess({ paused: data.paused });
       }
       case "request-approval": {
         if (!process.env.SMS_PILOT_LOOKUP_KEY?.match(/^[a-f0-9]{64}$/i)) return apiError("A revisão de linha ainda está indisponível", 503);
