@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { apiError, apiSuccess } from "@/lib/api-utils";
 import { visibleNumber } from "@/lib/sms-gateway";
-import { gatewayHeartbeatTimeoutMs } from "@/lib/sms-gateway-status";
+import { gatewayAvailability, gatewayHeartbeatTimeoutMs } from "@/lib/sms-gateway-status";
 import {
   bindingId, bindingList, cancelPending, consentVersion, destination, hashToken,
   destinationFingerprint, maskPhone, maxApprovedDestinations, opaqueToken, realSendEnabled, reviewedDestinations, withPilotAccess,
@@ -29,19 +29,21 @@ export async function GET(request: Request) {
     const key = role === "API_KEY" ? null : await tx.smsPilotKey.findFirst({
       where: { userId, revokedAt: null }, select: { id: true, createdAt: true },
     });
+    const now = Date.now();
     const visibleDevices = devices.map(device => {
       const approved = reviewedDestinations(device).map(({ id, mask }) => ({ id, mask }));
       const { id, label, bindings, approvedBinding, pendingBinding, approvedAt, consentVersion, selectedBinding, lastSeenAt, destinationMask } = device;
       return { id, label, bindings, approvedBinding, pendingBinding, approvedAt, consentVersion, selectedBinding, lastSeenAt,
         destinationMask: pendingBinding ? destinationMask : approved[0]?.mask ?? null,
         approvedDestinations: approved, gateway: device.gateway, gatewayEnabled: device.gatewayEnabled,
-        gatewayPausedRemotely: device.gatewayPausedRemotely };
+        gatewayPausedRemotely: device.gatewayPausedRemotely,
+        availability: gatewayAvailability({ ...device, availableSimCount: device.gatewaySims.length }, now) };
     });
     const sims = devices.flatMap(device => device.gatewaySims.map(sim => ({
       simId: sim.id, slot: sim.slot, carrier: sim.label, phoneNumber: visibleNumber(sim.encryptedNumber),
       deviceLabel: device.label, deviceId: device.id, enabled: device.gatewayEnabled && !device.gatewayPausedRemotely,
       pausedRemotely: device.gatewayPausedRemotely,
-      online: device.gatewayEnabled && !!device.lastSeenAt && Date.now() - device.lastSeenAt.getTime() < gatewayHeartbeatTimeoutMs,
+      online: device.gatewayEnabled && !!device.lastSeenAt && now - device.lastSeenAt.getTime() < gatewayHeartbeatTimeoutMs,
     })));
     return apiSuccess({ devices: visibleDevices, sims, key, canApprove: role === "ADMIN", realSendEnabled: realSendEnabled(),
       consentVersion, maxApprovedDestinations });

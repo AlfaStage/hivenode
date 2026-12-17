@@ -11,7 +11,7 @@ import {
 } from "@/lib/sms-pilot";
 
 const eventCode = z.enum([
-  "PERMISSION_REQUIRED", "SIM_UNAVAILABLE", "RADIO_OFF", "NO_SERVICE", "NETWORK_REJECTED",
+  "PERMISSION_REQUIRED", "SIM_UNAVAILABLE", "RADIO_OFF", "NO_SERVICE", "NETWORK_REJECTED", "NETWORK_ERROR",
   "PLATFORM_LIMIT", "PREMIUM_BLOCKED", "MODEM_ERROR", "MESSAGE_TOO_LONG", "INVOCATION_UNCERTAIN", "OPTED_OUT",
 ]);
 const command = z.discriminatedUnion("action", [

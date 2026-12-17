@@ -10,7 +10,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { gatewayHeartbeatTimeoutMs } from "@/lib/sms-gateway-status";
+import type { gatewayAvailability } from "@/lib/sms-gateway-status";
 import { SmsGatewayContacts } from "./sms-gateway-contacts";
 import { SmsInboxPanel } from "./sms-inbox-panel";
 
@@ -26,6 +26,7 @@ type Device = {
   gateway: boolean;
   gatewayEnabled: boolean;
   gatewayPausedRemotely: boolean;
+  availability: ReturnType<typeof gatewayAvailability>;
 };
 type Message = {
   id: string; maskedDestination: string; state: string; createdAt: string;
@@ -38,6 +39,13 @@ type Pending = Pick<Device, "id" | "label" | "pendingBinding" | "approvedBinding
 };
 
 const pilot = "/api/sms/pilot";
+const gatewayLabels = {
+  ONLINE: "Online · chip disponível",
+  OFFLINE: "Offline · sem contato",
+  PAUSED: "Online · envios pausados",
+  NO_SIM: "Online · nenhum chip disponível",
+  INACTIVE: "Gateway desativado",
+};
 const states: Record<string, string> = {
   QUEUED: "Na fila", AUTHORIZED: "Autorizado no aparelho", SENT: "Enviado pelo Android",
   DELIVERED: "Entrega confirmada", PARTIAL: "Envio parcial", FAILED: "Falhou",
@@ -49,6 +57,7 @@ const diagnoses: Record<string, string> = {
   RADIO_OFF: "Desative o modo avião e confira a rede móvel.",
   NO_SERVICE: "Confira a cobertura móvel da linha.",
   NETWORK_REJECTED: "A rede recusou o envio. Consulte a operadora antes de tentar de novo.",
+  NETWORK_ERROR: "A rede móvel retornou um erro no envio. Confira o serviço de SMS do chip com a operadora.",
   PLATFORM_LIMIT: "O Android restringiu o envio. Aguarde e confira os limites da linha.",
   PREMIUM_BLOCKED: "O Android bloqueou este destino. Revise a configuração do destinatário.",
   MODEM_ERROR: "O Android registrou uma falha. Confira a linha e o aparelho.",
@@ -75,6 +84,7 @@ function Notice({ icon: Icon, children }: { icon: LucideIcon; children: React.Re
 
 export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
   const [overview, setOverview] = useState<Overview>();
+  const [availabilityUnknown, setAvailabilityUnknown] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [pending, setPending] = useState<Pending[]>([]);
   const [pair, setPair] = useState<{ code: string; expiresAt: string }>();
@@ -101,16 +111,22 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
   }, [addingDestination]);
 
   const refresh = useCallback(async () => {
-    const [info, results, approvals] = await Promise.all([
-      call<Overview>(pilot), call<{ messages: Message[] }>(pilot + "/messages"),
+    const loadOverview = call<Overview>(pilot, { signal: AbortSignal.timeout(4_500) }).then(info => {
+      setOverview(info);
+      setAvailabilityUnknown(false);
+      setRefreshedAt(Date.now());
+      if (info.devices.length > previousDeviceCount.current) setPair(undefined);
+      previousDeviceCount.current = info.devices.length;
+    }, error => {
+      setAvailabilityUnknown(true);
+      throw error;
+    });
+    const [, results, approvals] = await Promise.all([
+      loadOverview, call<{ messages: Message[] }>(pilot + "/messages"),
       administrator ? call<{ pending: Pending[] }>(pilot + "/admin") : Promise.resolve({ pending: [] }),
     ]);
-    setOverview(info);
     setMessages(results.messages);
     setPending(approvals.pending);
-    setRefreshedAt(Date.now());
-    if (info.devices.length > previousDeviceCount.current) setPair(undefined);
-    previousDeviceCount.current = info.devices.length;
   }, [administrator]);
 
   useEffect(() => {
@@ -318,7 +334,7 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
         <Card className="min-w-0 [--card-spacing:--spacing(5)]">
           <CardHeader className="border-b border-border">
             <CardTitle className="flex items-center gap-2 text-lg"><Smartphone className="size-4 text-amber-500" aria-hidden /> Aparelho e chip</CardTitle>
-            <CardDescription>{gatewayMode ? "Gerencie os Androids que enviam SMS." : device?.label ?? "Seu Android é o remetente do SMS."}</CardDescription>
+            <CardDescription>{gatewayMode ? (availabilityUnknown ? "Status temporariamente indisponível" : `${overview?.devices.filter(item => item.availability === "ONLINE").length ?? 0} aparelho(s) online com chip disponível`) : device?.label ?? "Seu Android é o remetente do SMS."}</CardDescription>
             {!gatewayMode && device && <CardAction><Badge variant={online ? "secondary" : "outline"}>{online ? "App conectado" : "App desconectado"}</Badge></CardAction>}
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
@@ -327,9 +343,13 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
                 {overview.devices.map(item => <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-3">
                   <div className="min-w-0">
                     <p className="break-words font-medium">{item.label}</p>
-                    <p className="text-xs text-muted-foreground">{item.gateway && item.gatewayEnabled
-                      ? (item.lastSeenAt && refreshedAt - Date.parse(item.lastSeenAt) < gatewayHeartbeatTimeoutMs ? "Gateway online" : "Gateway offline")
-                      : "Aguardando ativação no Android"}{item.gatewayPausedRemotely && " · Envios pausados no painel"}</p>
+                    <Badge variant="outline" className={!availabilityUnknown && item.availability === "ONLINE" ? "border-emerald-500/30 text-emerald-400" : "text-muted-foreground"}>
+                      {availabilityUnknown ? "Status indisponível" : gatewayLabels[item.availability]}
+                    </Badge>
+                    {item.gatewayPausedRemotely && item.availability !== "PAUSED" && <p className="text-xs text-muted-foreground">Envios pausados no painel</p>}
+                    {sims.filter(sim => sim.deviceId === item.id).map(sim => <p key={sim.simId} className="text-xs text-muted-foreground">
+                      SIM {sim.slot + 1} · {sim.carrier}{sim.phoneNumber && ` · ${sim.phoneNumber}`}
+                    </p>)}
                     {item.lastSeenAt && <p className="text-xs text-muted-foreground">Último contato {new Date(item.lastSeenAt).toLocaleString("pt-BR")}</p>}
                   </div>
                   <div className="flex flex-wrap gap-2">
