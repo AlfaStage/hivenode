@@ -11,6 +11,7 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("pair") }),
   z.strictObject({ action: z.literal("revoke-device"), deviceId: z.uuid() }),
   z.strictObject({ action: z.literal("set-gateway-pause"), deviceId: z.uuid(), paused: z.boolean() }),
+  z.strictObject({ action: z.literal("link-proxy-name"), deviceId: z.uuid(), proxyNodeId: z.uuid().nullable() }),
   z.strictObject({ action: z.literal("revoke-destination"), deviceId: z.uuid(), destinationId: z.uuid() }),
   z.strictObject({ action: z.literal("issue-key") }),
   z.strictObject({ action: z.literal("revoke-key") }),
@@ -24,28 +25,35 @@ export async function GET(request: Request) {
       select: { id: true, label: true, bindings: true, approvedBinding: true, pendingBinding: true, approvedAt: true,
         consentVersion: true, selectedBinding: true, lastSeenAt: true, destinationHash: true, destinationMask: true,
         approvedDestinations: true, gateway: true, gatewayEnabled: true, gatewayPausedRemotely: true,
+        proxyNode: { select: { id: true, deviceModel: true, userId: true, visibility: true } },
         gatewaySims: { where: { available: true }, orderBy: { slot: "asc" },
           select: { id: true, label: true, slot: true, encryptedNumber: true } } } });
     const key = role === "API_KEY" ? null : await tx.smsPilotKey.findFirst({
       where: { userId, revokedAt: null }, select: { id: true, createdAt: true },
     });
+    const proxyNodes = role === "API_KEY" ? [] : await tx.node.findMany({
+      where: { userId, visibility: "PRIVATE", type: { in: ["BYOD", "MASTER_MOBILE"] } },
+      select: { id: true, deviceModel: true, smsDevice: { select: { id: true, revokedAt: true } } }, orderBy: { deviceModel: "asc" },
+    });
     const now = Date.now();
     const visibleDevices = devices.map(device => {
       const approved = reviewedDestinations(device).map(({ id, mask }) => ({ id, mask }));
       const { id, label, bindings, approvedBinding, pendingBinding, approvedAt, consentVersion, selectedBinding, lastSeenAt, destinationMask } = device;
-      return { id, label, bindings, approvedBinding, pendingBinding, approvedAt, consentVersion, selectedBinding, lastSeenAt,
+      const linked = device.proxyNode?.userId === userId && device.proxyNode.visibility === "PRIVATE" ? device.proxyNode : null;
+      return { id, label: linked?.deviceModel || label, proxyNodeId: linked?.id ?? null, bindings, approvedBinding, pendingBinding, approvedAt, consentVersion, selectedBinding, lastSeenAt,
         destinationMask: pendingBinding ? destinationMask : approved[0]?.mask ?? null,
         approvedDestinations: approved, gateway: device.gateway, gatewayEnabled: device.gatewayEnabled,
         gatewayPausedRemotely: device.gatewayPausedRemotely,
         availability: gatewayAvailability({ ...device, availableSimCount: device.gatewaySims.length }, now) };
     });
-    const sims = devices.flatMap(device => device.gatewaySims.map(sim => ({
+    const sims = devices.flatMap((device, index) => device.gatewaySims.map(sim => ({
       simId: sim.id, slot: sim.slot, carrier: sim.label, phoneNumber: visibleNumber(sim.encryptedNumber),
-      deviceLabel: device.label, deviceId: device.id, enabled: device.gatewayEnabled && !device.gatewayPausedRemotely,
+      deviceLabel: visibleDevices[index].label, deviceId: device.id, enabled: device.gatewayEnabled && !device.gatewayPausedRemotely,
       pausedRemotely: device.gatewayPausedRemotely,
       online: device.gatewayEnabled && !!device.lastSeenAt && now - device.lastSeenAt.getTime() < gatewayHeartbeatTimeoutMs,
     })));
-    return apiSuccess({ devices: visibleDevices, sims, key, canApprove: role === "ADMIN", realSendEnabled: realSendEnabled(),
+    return apiSuccess({ devices: visibleDevices, sims, key, proxyNodes: proxyNodes.map(node => ({ id: node.id, label: node.deviceModel || `Aparelho ${node.id.slice(0, 8)}`,
+      linkedDeviceId: node.smsDevice?.revokedAt === null ? node.smsDevice.id : null })), canApprove: role === "ADMIN", realSendEnabled: realSendEnabled(),
       consentVersion, maxApprovedDestinations });
   });
 }
@@ -64,7 +72,7 @@ export async function POST(request: Request) {
       }
       case "revoke-device": {
         const revoked = await tx.smsPilotDevice.updateMany({
-          where: { id: data.deviceId, userId, revokedAt: null }, data: { revokedAt: now },
+          where: { id: data.deviceId, userId, revokedAt: null }, data: { revokedAt: now, proxyNodeId: null },
         });
         if (!revoked.count) return apiError("Aparelho não encontrado", 404);
         await cancelPending(tx, userId, data.deviceId);
@@ -83,6 +91,22 @@ export async function POST(request: Request) {
             action: data.paused ? "sms_pilot.gateway_pause" : "sms_pilot.gateway_resume" } });
         }
         return apiSuccess({ paused: data.paused });
+      }
+      case "link-proxy-name": {
+        const device = await tx.smsPilotDevice.findFirst({ where: { id: data.deviceId, userId, revokedAt: null, gateway: true }, select: { id: true } });
+        if (!device) return apiError("Gateway não encontrado", 404);
+        if (data.proxyNodeId) {
+          const node = await tx.node.findFirst({ where: { id: data.proxyNodeId, userId, visibility: "PRIVATE", type: { in: ["BYOD", "MASTER_MOBILE"] } },
+            select: { id: true, smsDevice: { select: { id: true, userId: true, revokedAt: true } } } });
+          if (!node) return apiError("Aparelho do Proxy não encontrado", 404);
+          const previous = node.smsDevice;
+          if (previous && previous.id !== device.id) {
+            if (previous.userId !== userId || !previous.revokedAt) return apiError("Este aparelho do Proxy já está associado", 409);
+            await tx.smsPilotDevice.update({ where: { id: previous.id }, data: { proxyNodeId: null } });
+          }
+        }
+        await tx.smsPilotDevice.update({ where: { id: device.id }, data: { proxyNodeId: data.proxyNodeId } });
+        return apiSuccess({ linked: Boolean(data.proxyNodeId) });
       }
       case "request-approval": {
         if (!process.env.SMS_PILOT_LOOKUP_KEY?.match(/^[a-f0-9]{64}$/i)) return apiError("A revisão de linha ainda está indisponível", 503);

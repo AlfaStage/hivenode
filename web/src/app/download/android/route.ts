@@ -1,4 +1,4 @@
-const apkUrl = "https://expo.dev/artifacts/eas/ZKVdBHVvbAsNeF1sHRJHrL7Vbzp4fmgw52kv7uFJmGY.apk";
+const apkUrl = "https://expo.dev/artifacts/eas/gpYJlNkW0vzB1F8x_Oyaui7psABjZrtQpe5KTeTFoDQ.apk";
 
 export function GET() {
   return new Response(null, {

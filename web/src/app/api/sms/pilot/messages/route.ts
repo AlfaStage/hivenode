@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { apiError, apiSuccess } from "@/lib/api-utils";
 import { encrypt } from "@/lib/crypto";
@@ -15,16 +16,26 @@ const idempotency = z.string().regex(/^[a-zA-Z0-9_-]{16,128}$/);
 export async function GET(request: Request) {
   return withPilotAccess(request, true, async (tx, userId) => {
     await expireMessages(tx, new Date(), userId);
-    const requestedId = new URL(request.url).searchParams.get("id");
+    const params = new URL(request.url).searchParams;
+    const requestedId = params.get("id");
     if (requestedId) {
       const id = z.uuid().parse(requestedId);
       const message = await tx.smsPilotMessage.findFirst({ where: { userId, id }, select: messageFields });
       return message ? apiSuccess({ message }) : apiError("Mensagem não encontrada", 404);
     }
+    const before = z.uuid().nullable().parse(params.get("before"));
+    const failures = params.get("filter") === "failures";
+    const where: Prisma.SmsPilotMessageWhereInput = { userId, ...(failures ? { state: { in: ["FAILED", "PARTIAL", "UNKNOWN", "EXPIRED"] } } : {}) };
+    const anchor = before ? await tx.smsPilotMessage.findFirst({ where: { userId, id: before }, select: { id: true, createdAt: true } }) : null;
+    if (before && !anchor) {
+      return apiError("Esta página do histórico expirou. Atualize a consulta.", 404);
+    }
     const messages = await tx.smsPilotMessage.findMany({
-      where: { userId }, select: messageFields, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 50,
+      where: { ...where, ...(anchor ? { OR: [{ createdAt: { lt: anchor.createdAt } },
+        { createdAt: anchor.createdAt, id: { lt: anchor.id } }] } : {}) },
+      select: messageFields, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 51,
     });
-    return apiSuccess({ messages });
+    return apiSuccess({ messages: messages.slice(0, 50), nextCursor: messages.length > 50 ? messages[49].id : null });
   });
 }
 

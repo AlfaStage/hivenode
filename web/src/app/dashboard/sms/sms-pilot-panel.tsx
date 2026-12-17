@@ -27,12 +27,15 @@ type Device = {
   gatewayEnabled: boolean;
   gatewayPausedRemotely: boolean;
   availability: ReturnType<typeof gatewayAvailability>;
+  proxyNodeId: string | null;
 };
 type Message = {
-  id: string; maskedDestination: string; state: string; createdAt: string;
+  id: string; deviceId: string; maskedDestination: string; state: string; createdAt: string;
   sentParts: number; deliveredParts: number; failedParts: number; totalParts: number; errorCode: string | null;
 };
+type MessagePage = { messages: Message[]; nextCursor: string | null };
 type Overview = { devices: Device[]; sims: GatewaySim[]; key: { id: string } | null; realSendEnabled: boolean;
+  proxyNodes?: { id: string; label: string; linkedDeviceId: string | null }[];
   consentVersion: string; maxApprovedDestinations: number };
 type Pending = Pick<Device, "id" | "label" | "pendingBinding" | "approvedBinding" | "destinationMask" | "bindings"> & {
   user: { email: string }; approvalToken: string;
@@ -85,7 +88,12 @@ function Notice({ icon: Icon, children }: { icon: LucideIcon; children: React.Re
 export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
   const [overview, setOverview] = useState<Overview>();
   const [availabilityUnknown, setAvailabilityUnknown] = useState(false);
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [recentMessages, setRecentMessages] = useState<MessagePage>();
+  const [failedMessages, setFailedMessages] = useState<MessagePage>();
+  const [failuresOnly, setFailuresOnly] = useState(false);
+  const [older, setOlder] = useState<MessagePage>();
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState("");
   const [pending, setPending] = useState<Pending[]>([]);
   const [pair, setPair] = useState<{ code: string; expiresAt: string }>();
   const [apiToken, setApiToken] = useState("");
@@ -122,12 +130,13 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
       throw error;
     });
     const [, results, approvals] = await Promise.all([
-      loadOverview, call<{ messages: Message[] }>(pilot + "/messages"),
+      loadOverview, call<MessagePage>(pilot + (failuresOnly ? "/messages?filter=failures" : "/messages")),
       administrator ? call<{ pending: Pending[] }>(pilot + "/admin") : Promise.resolve({ pending: [] }),
     ]);
-    setMessages(results.messages);
+    if (failuresOnly) setFailedMessages(results);
+    else setRecentMessages(results);
     setPending(approvals.pending);
-  }, [administrator]);
+  }, [administrator, failuresOnly]);
 
   useEffect(() => {
     async function load() {
@@ -160,6 +169,25 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
   const device = overview?.devices.find(item => !item.gateway);
   const gatewayMode = Boolean(overview?.devices.some(item => item.gateway));
   const sims = overview?.sims ?? [];
+  const history = failuresOnly ? failedMessages : recentMessages;
+  const messageMap = new Map((history?.messages ?? []).map(message => [message.id, message]));
+  for (const message of older?.messages ?? []) if (!messageMap.has(message.id)) messageMap.set(message.id, message);
+  const messages = [...messageMap.values()];
+  const olderCursor = older ? older.nextCursor : history?.nextCursor;
+
+  async function loadOlder() {
+    if (!olderCursor || historyBusy) return;
+    setHistoryBusy(true);
+    setHistoryError("");
+    try {
+      const page = await call<MessagePage>(`${pilot}/messages?before=${encodeURIComponent(olderCursor)}${failuresOnly ? "&filter=failures" : ""}`);
+      setOlder(previous => ({ messages: [...(previous?.messages ?? history?.messages ?? []), ...page.messages], nextCursor: page.nextCursor }));
+    } catch (error) {
+      setHistoryError((error as Error).message);
+    } finally {
+      setHistoryBusy(false);
+    }
+  }
   const selectedSim = sims.find(sim => sim.simId === simChoice) ?? (sims.length === 1 ? sims[0] : undefined);
   const line = device?.bindings.find(binding => binding.id === device.selectedBinding);
   const destination = number.trim().replace(/[\s().-]/g, "");
@@ -351,6 +379,18 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
                       SIM {sim.slot + 1} · {sim.carrier}{sim.phoneNumber && ` · ${sim.phoneNumber}`}
                     </p>)}
                     {item.lastSeenAt && <p className="text-xs text-muted-foreground">Último contato {new Date(item.lastSeenAt).toLocaleString("pt-BR")}</p>}
+                    {item.gateway && Boolean(overview.proxyNodes?.length) && <label className="mt-2 flex flex-col gap-1 text-xs text-muted-foreground">
+                      Nome do Proxy
+                      <select className="max-w-full rounded border border-border bg-background px-2 py-1 text-foreground" value={item.proxyNodeId ?? ""} disabled={busy}
+                        onChange={event => {
+                          const proxyNodeId = event.target.value || null;
+                          void mutate(async () => { await write(pilot, { action: "link-proxy-name", deviceId: item.id, proxyNodeId }); });
+                        }}>
+                        <option value="">Usar nome do Android</option>
+                        {overview.proxyNodes?.filter(node => !node.linkedDeviceId || node.linkedDeviceId === item.id).map(node =>
+                          <option key={node.id} value={node.id}>{node.label} · {node.id.slice(0, 8)}</option>)}
+                      </select>
+                    </label>}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {item.gateway && <Button variant="outline" size="sm" disabled={busy} onClick={() => void mutate(async () => {
@@ -426,11 +466,16 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
       <Card className="min-w-0 [--card-spacing:--spacing(5)]">
         <CardHeader className="border-b border-border">
           <CardTitle className="flex items-center gap-2 text-lg"><History className="size-4 text-amber-500" aria-hidden /> Histórico</CardTitle>
-          <CardDescription>Veja o andamento e o retorno do Android para cada tentativa.</CardDescription>
+          <CardDescription>Consulte o resultado de cada tentativa dos últimos 30 dias.</CardDescription>
+          <CardAction><Button type="button" variant="outline" size="sm" aria-pressed={failuresOnly} disabled={historyBusy} onClick={() => {
+            setFailuresOnly(value => !value);
+            setOlder(undefined);
+            setHistoryError("");
+          }}>{failuresOnly ? "Ver todos" : "Ver falhas"}</Button></CardAction>
         </CardHeader>
         <CardContent>
-          {!overview ? <Skeleton className="h-20 w-full" /> : !messages.length ? <div className="flex items-center gap-3 rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">
-            <Inbox className="size-5 shrink-0" aria-hidden /> Nenhum envio real registrado.
+          {!history ? <Skeleton className="h-20 w-full" /> : !messages.length ? <div className="flex items-center gap-3 rounded-lg border border-dashed border-border p-4 text-sm text-muted-foreground">
+            <Inbox className="size-5 shrink-0" aria-hidden /> {failuresOnly ? "Nenhuma falha registrada." : "Nenhum envio real registrado."}
           </div> : <ul className="divide-y divide-border rounded-lg border border-border">
             {messages.map(message => <li key={message.id} className="grid min-w-0 gap-2 px-3 py-3.5 md:grid-cols-[minmax(0,1fr)_auto] md:items-start sm:px-4">
               <div className="min-w-0">
@@ -438,6 +483,7 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
                   <Badge variant={message.state === "FAILED" || message.state === "PARTIAL" ? "destructive" :
                     message.state === "DELIVERED" || message.state === "SENT" ? "secondary" : "outline"}>{states[message.state] ?? message.state}</Badge>
                   <p className="text-sm font-medium">{message.maskedDestination}</p>
+                  <p className="text-xs text-muted-foreground">{overview?.devices.find(item => item.id === message.deviceId)?.label}</p>
                   <time dateTime={message.createdAt} className="text-xs text-muted-foreground">{new Date(message.createdAt).toLocaleString("pt-BR")}</time>
                 </div>
                 <p className="mt-2 break-all font-mono text-xs text-muted-foreground">{message.id}</p>
@@ -449,6 +495,8 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
               })}>Cancelar</Button>}
             </li>)}
           </ul>}
+          {olderCursor && <Button type="button" variant="outline" size="sm" className="mt-3" disabled={historyBusy} onClick={() => void loadOlder()}>Carregar tentativas anteriores</Button>}
+          {historyError && <p role="alert" className="mt-2 text-sm text-muted-foreground">{historyError}</p>}
         </CardContent>
       </Card>
 

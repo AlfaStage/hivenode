@@ -15,13 +15,15 @@ export async function GET(request: Request) {
       where, ...(after ? { cursor: { id: after }, skip: 1 } : {}),
       orderBy: [{ receivedAt: "desc" }, { id: "desc" }], take: 51,
       select: { id: true, messageId: true, kind: true, receivedAt: true, correspondent: true, encryptedPreview: true,
-        device: { select: { label: true } } },
+        device: { select: { label: true, proxyNode: { select: { userId: true, visibility: true, deviceModel: true } } } } },
     });
     const decryptPreview = createBatchDecryptor();
     return apiSuccess({
-      events: records.slice(0, 50).map(({ encryptedPreview, ...record }) => ({
-        ...record, preview: encryptedPreview ? decryptPreview(encryptedPreview) : null,
-      })),
+      events: records.slice(0, 50).map(({ encryptedPreview, device, ...record }) => {
+        const proxy = device.proxyNode;
+        const label = proxy?.userId === userId && proxy.visibility === "PRIVATE" ? proxy.deviceModel || device.label : device.label;
+        return { ...record, device: { label }, preview: encryptedPreview ? decryptPreview(encryptedPreview) : null };
+      }),
       nextCursor: records.length > 50 ? records[49].id : null,
     });
   });

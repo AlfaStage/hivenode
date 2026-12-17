@@ -92,6 +92,8 @@ model SmsPilotDevice {
   userId         String
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   label          String
+  proxyNodeId    String?  @unique
+  proxyNode      Node?    @relation(fields: [proxyNodeId], references: [id], onDelete: SetNull)
   tokenHash      String   @unique
   revokedAt      DateTime?
   lastSeenAt     DateTime?
@@ -283,6 +285,7 @@ model Node {
 
   proxies      ProxyCredential[]
   shares       NodeShare[]
+  smsDevice    SmsPilotDevice?
 
   @@index([userId])
   @@unique([userId, installationId])
