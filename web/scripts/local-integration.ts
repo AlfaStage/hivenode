@@ -218,6 +218,38 @@ async function main() {
     assert.equal((await request(agent, "POST", heartbeat, gateway.token)).grant, null);
     check("SMS remote pause preserves local pause, tenant boundaries and exactly one queue grant after resuming");
 
+    await request(agent, "POST", { ...event, messageId: remoteQueued.message.id }, gateway.token);
+    const rules = (await request(agent, "POST", { action: "gateway-inbox-rules" }, gateway.token)).rules;
+    assert.deepEqual(rules.map((rule: { id: string }) => rule.id), [remoteQueued.message.id]);
+    assert.match(rules[0].addressKey, /^[a-f0-9]{64}$/);
+    assert(!JSON.stringify(rules).includes(gatewayMessage.destination));
+    const inbox = pilot + "/inbox";
+    const replyId = randomUUID();
+    const noticeId = randomUUID();
+    const anchorId = remoteQueued.message.id;
+    const receivedAt = Date.now();
+    const inboxBatch = { action: "gateway-inbox-events", events: [
+      { id: replyId, anchorId, simId: gatewaySim, linked: true, receivedAt, kind: "REPLY", text: "Recebi, obrigado. Pedido 123456" },
+      { id: noticeId, anchorId, simId: gatewaySim, linked: false, receivedAt, kind: "NETWORK_NOTICE" },
+      { id: randomUUID(), anchorId, simId: gatewaySim, linked: true, receivedAt, kind: "REPLY", text: "Seu código de verificação: 123456" },
+      { id: randomUUID(), anchorId: queued.message.id, simId: gatewaySim, linked: true, receivedAt, kind: "REPLY", text: "Outro aparelho" },
+      { id: randomUUID(), anchorId, simId: randomUUID(), linked: true, receivedAt, kind: "REPLY", text: "Outro chip" },
+    ] };
+    await request(agent, "POST", inboxBatch, gateway.token);
+    await request(agent, "POST", inboxBatch, gateway.token);
+    await request(inbox, "GET", undefined, apiKey.token, 401);
+    assert.deepEqual((await request(inbox, "GET", undefined, b.token)).events, []);
+    const synchronized = (await request(inbox, "GET", undefined, a.token)).events as
+      { id: string; messageId: string | null; preview: string | null; correspondent: string | null }[];
+    assert.equal(synchronized.length, 2);
+    assert.equal(synchronized.find(item => item.id === replyId)?.preview, "Recebi, obrigado. Pedido [número]");
+    assert.equal(synchronized.find(item => item.id === replyId)?.messageId, anchorId);
+    assert.equal(synchronized.find(item => item.id === noticeId)?.messageId, null);
+    assert.equal(synchronized.find(item => item.id === noticeId)?.correspondent, null);
+    const storedReply = await prisma.smsInboxEvent.findUniqueOrThrow({ where: { id: replyId } });
+    assert(storedReply.encryptedPreview && !storedReply.encryptedPreview.includes("obrigado"));
+    check("SMS inbox scopes matches to the originating device, masks and encrypts replies, and keeps ambiguous notices unlinked");
+
     const pending = await request(sms, "POST", smsPayload, a.token, 202, { "Idempotency-Key": randomUUID() });
     await request(adminUser, "PATCH", { smsBetaAccess: false }, login.token);
     await request(agent, "POST", status, node.token, 403);

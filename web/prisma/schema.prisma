@@ -110,6 +110,7 @@ model SmsPilotDevice {
   createdAt       DateTime @default(now())
   messages        SmsPilotMessage[]
   gatewaySims     SmsGatewaySim[]
+  inboxEvents     SmsInboxEvent[]
 
   @@index([userId, revokedAt])
   @@map("sms_pilot_devices")
@@ -193,6 +194,7 @@ model SmsPilotMessage {
   errorCode        String?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
+  inboxEvents      SmsInboxEvent[]
 
   @@unique([userId, idempotencyKey])
   @@index([userId, createdAt])
@@ -200,6 +202,28 @@ model SmsPilotMessage {
   @@index([state, expiresAt])
   @@index([userId, destinationHash, state])
   @@map("sms_pilot_messages")
+}
+
+model SmsInboxEvent {
+  id               String           @id
+  deviceId         String
+  device           SmsPilotDevice   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  messageId        String?
+  message          SmsPilotMessage? @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  kind             SmsInboxKind
+  receivedAt       DateTime
+  correspondent    String?
+  encryptedPreview String?
+
+  @@index([deviceId, receivedAt, id])
+  @@index([receivedAt])
+  @@index([messageId])
+  @@map("sms_inbox_events")
+}
+
+enum SmsInboxKind {
+  REPLY
+  NETWORK_NOTICE
 }
 
 enum SmsPilotState {

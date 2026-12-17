@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { apiError, apiSuccess, handleApiError } from "@/lib/api-utils";
+import { inboxEvents, saveSmsInboxEvents, smsInboxRules } from "@/lib/sms-inbox";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { decrypt } from "@/lib/crypto";
 import { prisma } from "@/lib/prisma";
@@ -20,6 +21,8 @@ const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("gateway-sync"), sims: gatewaySims, optOuts: gatewayOptOuts,
     consentVersion: z.literal(gatewayConsentVersion) }),
   z.strictObject({ action: z.literal("pause") }),
+  z.strictObject({ action: z.literal("gateway-inbox-rules") }),
+  z.strictObject({ action: z.literal("gateway-inbox-events"), events: inboxEvents }),
   z.strictObject({ action: z.literal("event"), messageId: z.uuid(), version: z.number().int().min(1).max(30),
     total: z.number().int().min(0).max(3), sent: z.number().int().min(0).max(3),
     delivered: z.number().int().min(0).max(3), failed: z.number().int().min(0).max(3), code: eventCode.nullable(),
@@ -91,6 +94,15 @@ export async function POST(request: Request) {
       }
 
       if (!isAdmitted(owner) || device.revokedAt) return apiError("Aparelho ou conta sem acesso", 403);
+      if (data.action === "gateway-inbox-rules" || data.action === "gateway-inbox-events") {
+        if (!device.gateway || !device.gatewayEnabled) return apiError("Gateway inativo", 409);
+        const now = new Date();
+        if (data.action === "gateway-inbox-rules") {
+          return apiSuccess({ rules: await smsInboxRules(tx, device.userId, device.id, agentToken, now) });
+        }
+        await saveSmsInboxEvents(tx, device.userId, device.id, data.events, now);
+        return apiSuccess({ received: true });
+      }
       if (data.action === "pause") {
         await tx.smsPilotDevice.update({ where: { id: device.id }, data: { consentVersion: null, selectedBinding: null,
           lastSeenAt: device.gateway ? new Date() : null, gatewayEnabled: false } });

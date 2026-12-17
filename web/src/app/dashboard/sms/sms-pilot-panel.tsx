@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { gatewayHeartbeatTimeoutMs } from "@/lib/sms-gateway-status";
 import { SmsGatewayContacts } from "./sms-gateway-contacts";
+import { SmsInboxPanel } from "./sms-inbox-panel";
 
 type Binding = { id: string; slot: number; label: string };
 type Destination = { id: string; mask: string };
@@ -400,6 +401,7 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
       </div>
 
       {gatewayMode && <SmsGatewayContacts simId={selectedSim?.simId} />}
+      {overview && <SmsInboxPanel />}
 
       <Card className="min-w-0 [--card-spacing:--spacing(5)]">
         <CardHeader className="border-b border-border">
