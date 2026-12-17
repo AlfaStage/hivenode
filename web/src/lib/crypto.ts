@@ -22,7 +22,7 @@ export function encrypt(text: string): string {
 	return `${iv.toString("hex")}:${authTag}:${encrypted}`;
 }
 
-export function decrypt(payload: string): string {
+function decryptWithKey(payload: string, getKey: typeof encryptionKey): string {
 	try {
 		const parts = payload.split(":");
 		if (parts.length !== 3) {
@@ -33,7 +33,7 @@ export function decrypt(payload: string): string {
 		const authTag = Buffer.from(parts[1], "hex");
 		const encrypted = parts[2];
 		
- const decipher = crypto.createDecipheriv(ALGORITHM, encryptionKey(), iv);
+ const decipher = crypto.createDecipheriv(ALGORITHM, getKey(), iv);
 		decipher.setAuthTag(authTag);
 		
 		let decrypted = decipher.update(encrypted, "hex", "utf8");
@@ -44,6 +44,15 @@ export function decrypt(payload: string): string {
 		console.error("Falha ao descriptografar dado:", e);
 		return "";
 	}
+}
+
+export function decrypt(payload: string): string {
+  return decryptWithKey(payload, encryptionKey);
+}
+
+export function createBatchDecryptor() {
+  let key: ReturnType<typeof encryptionKey> | undefined;
+  return (payload: string) => decryptWithKey(payload, () => key ??= encryptionKey());
 }
 
 export async function bcryptHash(text: string): Promise<string> {

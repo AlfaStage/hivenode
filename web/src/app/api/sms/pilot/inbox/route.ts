@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { apiError, apiSuccess } from "@/lib/api-utils";
-import { decrypt } from "@/lib/crypto";
+import { createBatchDecryptor } from "@/lib/crypto";
 import { smsInboxRetention } from "@/lib/sms-inbox";
 import { withPilotAccess } from "@/lib/sms-pilot";
 
@@ -17,9 +17,10 @@ export async function GET(request: Request) {
       select: { id: true, messageId: true, kind: true, receivedAt: true, correspondent: true, encryptedPreview: true,
         device: { select: { label: true } } },
     });
+    const decryptPreview = createBatchDecryptor();
     return apiSuccess({
       events: records.slice(0, 50).map(({ encryptedPreview, ...record }) => ({
-        ...record, preview: encryptedPreview ? decrypt(encryptedPreview) : null,
+        ...record, preview: encryptedPreview ? decryptPreview(encryptedPreview) : null,
       })),
       nextCursor: records.length > 50 ? records[49].id : null,
     });

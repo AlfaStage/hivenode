@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { decrypt, encrypt } from "@/lib/crypto";
+import { createBatchDecryptor, encrypt } from "@/lib/crypto";
 
 export const smsInboxRetention = 30 * 86_400_000;
 const grantDuration = 30_000;
@@ -39,13 +39,16 @@ export async function smsInboxRules(tx: Prisma.TransactionClient, userId: string
   });
   const numbers = new Map(contacts.map(contact => [contact.destinationHash, contact.encryptedNumber]));
   const hashes = new Map<string, string>();
+  const decryptNumber = createBatchDecryptor();
   return attempts.flatMap(attempt => {
     if (!attempt.destinationHash || !attempt.grantExpiresAt) return [];
     let key = hashes.get(attempt.destinationHash);
     if (!key) {
       const encrypted = numbers.get(attempt.destinationHash);
       if (!encrypted) return [];
-      key = inboxAddressKey(agentToken, decrypt(encrypted));
+      const number = decryptNumber(encrypted);
+      if (!number) return [];
+      key = inboxAddressKey(agentToken, number);
       hashes.set(attempt.destinationHash, key);
     }
     return [{ id: attempt.id, simId: attempt.bindingId, addressKey: key, at: attempt.grantExpiresAt.getTime() - grantDuration,
