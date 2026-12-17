@@ -72,7 +72,7 @@ export async function POST(request: Request) {
       }
       case "revoke-device": {
         const revoked = await tx.smsPilotDevice.updateMany({
-          where: { id: data.deviceId, userId, revokedAt: null }, data: { revokedAt: now, proxyNodeId: null },
+          where: { id: data.deviceId, userId, revokedAt: null }, data: { revokedAt: now },
         });
         if (!revoked.count) return apiError("Aparelho não encontrado", 404);
         await cancelPending(tx, userId, data.deviceId);

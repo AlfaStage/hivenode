@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { apiError, apiSuccess, handleApiError } from "@/lib/api-utils";
 import { inboxEvents, saveSmsInboxEvents, smsInboxRules } from "@/lib/sms-inbox";
@@ -7,7 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { gatewayConsentVersion, gatewayOptOuts, gatewaySims, optOutKnownContacts, recordGatewaySend, updateGatewaySims } from "@/lib/sms-gateway";
 import {
   bindingId, bindingList, cancelPending, consentVersion, destinationFingerprint, expireMessages, hashToken,
-  isAdmitted, lockOwner, opaqueToken, realSendEnabled, reviewedDestinations, signGrant,
+  isAdmitted, lockOwner, opaqueToken, privateHash, realSendEnabled, reviewedDestinations, signGrant,
 } from "@/lib/sms-pilot";
 
 const eventCode = z.enum([
@@ -16,6 +17,9 @@ const eventCode = z.enum([
 ]);
 const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("pair"), code: z.string().regex(/^smsp_[a-f0-9]{64}$/), label: z.string().trim().min(1).max(60) }),
+  z.strictObject({ action: z.literal("auto-pair"), nodeId: z.uuid(), timestamp: z.number().int().positive(),
+    proof: z.string().regex(/^[a-f0-9]{64}$/), existingToken: z.string().regex(/^smsd_[a-f0-9]{64}$/).optional() }),
+  z.strictObject({ action: z.literal("auto-pair-local"), token: z.string().regex(/^smsd_[a-f0-9]{64}$/), label: z.string().trim().min(1).max(60) }),
   z.strictObject({ action: z.literal("poll"), bindings: bindingList, activeBinding: bindingId.nullable(),
     consentVersion: z.literal(consentVersion).nullable() }),
   z.strictObject({ action: z.literal("gateway-sync"), sims: gatewaySims, optOuts: gatewayOptOuts,
@@ -32,6 +36,46 @@ const command = z.discriminatedUnion("action", [
 export async function POST(request: Request) {
   try {
     const data = command.parse(await request.json());
+    if (data.action === "auto-pair" || data.action === "auto-pair-local") {
+      const profile = request.headers.has("authorization") ? await getAuthenticatedUser() : null;
+      if (!profile) return apiError("Faça login para continuar", 401);
+      if (data.action === "auto-pair" && Math.abs(Date.now() - data.timestamp) > 120_000) return apiError("A assinatura de vínculo expirou", 400);
+      return await prisma.$transaction(async tx => {
+        const owner = await lockOwner(tx, profile.userId);
+        if (!isAdmitted(owner) || owner?.sessionVersion !== profile.version) return apiError("SMS Beta indisponível nesta conta", 403);
+        if (data.action === "auto-pair-local") {
+          const tokenHash = hashToken(data.token);
+          const existing = await tx.smsPilotDevice.findUnique({ where: { tokenHash } });
+          if (existing) return existing.userId === profile.userId && !existing.revokedAt
+            ? apiSuccess({ id: existing.id, token: data.token }) : apiError("Vínculo de SMS indisponível", 409);
+          const device = await tx.smsPilotDevice.create({ data: { userId: profile.userId, label: data.label, gateway: true, tokenHash }, select: { id: true } });
+          await tx.auditLog.create({ data: { actorId: profile.userId, action: "sms_pilot.device_pair", targetId: device.id } });
+          return apiSuccess({ ...device, token: data.token }, 201);
+        }
+        const node = await tx.node.findFirst({ where: { id: data.nodeId, userId: profile.userId, visibility: "PRIVATE", status: { not: "BLOCKED" },
+          type: { in: ["BYOD", "MASTER_MOBILE"] } }, select: { id: true, deviceModel: true, tunnelSecret: true } });
+        if (!node?.tunnelSecret) return apiError("Vincule este Android à conta HiveNode", 404);
+        const secret = decrypt(node.tunnelSecret);
+        const expected = createHmac("sha256", secret).update(`hivenode-sms-pair-v1.${node.id}.${data.timestamp}.${data.existingToken ?? ""}`).digest();
+        if (!timingSafeEqual(expected, Buffer.from(data.proof, "hex"))) return apiError("Vínculo do aparelho inválido", 403);
+        const linked = await tx.smsPilotDevice.findUnique({ where: { proxyNodeId: node.id } });
+        if (linked && (linked.userId !== profile.userId || linked.revokedAt)) return apiError("Vínculo de SMS indisponível", 409);
+        const existing = data.existingToken ? await tx.smsPilotDevice.findUnique({ where: { tokenHash: hashToken(data.existingToken) } }) : null;
+        if (existing && (existing.userId !== profile.userId || existing.revokedAt || (existing.proxyNodeId && existing.proxyNodeId !== node.id) ||
+            (linked && linked.id !== existing.id))) return apiError("O vínculo existente pertence a outro aparelho ou foi revogado", 409);
+        if (existing && data.existingToken) {
+          if (!existing.proxyNodeId || !existing.gateway) await tx.smsPilotDevice.update({ where: { id: existing.id }, data: { proxyNodeId: node.id, gateway: true } });
+          return apiSuccess({ id: existing.id, token: data.existingToken });
+        }
+        const token = `smsd_${privateHash(["sms-device-via-proxy-v1", profile.userId, node.id, secret])}`;
+        if (linked) return linked.tokenHash === hashToken(token) ? apiSuccess({ id: linked.id, token })
+          : apiError("O vínculo deste gateway precisa ser revisado no painel", 409);
+        const device = await tx.smsPilotDevice.create({ data: { userId: profile.userId, proxyNodeId: node.id,
+          label: (node.deviceModel || "HiveNode Android").slice(0, 60), gateway: true, tokenHash: hashToken(token) }, select: { id: true } });
+        await tx.auditLog.create({ data: { actorId: profile.userId, action: "sms_pilot.device_pair", targetId: device.id } });
+        return apiSuccess({ ...device, token }, 201);
+      });
+    }
     if (data.action === "pair") {
       const profile = request.headers.has("authorization") ? await getAuthenticatedUser() : null;
       if (request.headers.has("authorization") && !profile) return apiError("Faça login para continuar", 401);

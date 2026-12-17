@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID, createHmac } from "node:crypto";
+import { randomUUID, randomBytes, createHmac } from "node:crypto";
 import assert from "node:assert/strict";
 import net from "node:net";
 import { once } from "node:events";
@@ -117,6 +117,29 @@ async function main() {
     const deviceToken = await generateToken(a.user.id, "CUSTOMER", undefined, 0, "device");
     await request(sms, "GET", undefined, deviceToken, 404);
     check("SMS beta grants require an admin and never elevate device tokens");
+
+    const { encrypt } = await import("../src/lib/crypto");
+    const pairSecret = randomBytes(32).toString("hex");
+    const linkedProxy = await prisma.node.create({ data: { userId: a.user.id, type: "BYOD", visibility: "PRIVATE",
+      deviceModel: "Android da filial", tunnelSecret: encrypt(pairSecret) } });
+    const timestamp = Date.now();
+    const autoPair = { action: "auto-pair", nodeId: linkedProxy.id, timestamp,
+      proof: createHmac("sha256", pairSecret).update(`hivenode-sms-pair-v1.${linkedProxy.id}.${timestamp}.`).digest("hex") };
+    await request(agent, "POST", { ...autoPair, proof: "00".repeat(32) }, deviceToken, 403);
+    const autoGateway = await request(agent, "POST", autoPair, deviceToken, 201);
+    assert.deepEqual(await request(agent, "POST", autoPair, deviceToken), autoGateway);
+    await prisma.node.update({ where: { id: linkedProxy.id }, data: { deviceModel: "Android da filial renomeado" } });
+    const overviewBefore = await request(pilot, "GET", undefined, a.token);
+    assert.equal(overviewBefore.devices.find((item: { id: string }) => item.id === autoGateway.id)?.label, "Android da filial renomeado");
+    await request(pilot, "POST", { action: "revoke-device", deviceId: autoGateway.id }, a.token);
+    await request(agent, "POST", autoPair, deviceToken, 409);
+    await prisma.node.delete({ where: { id: linkedProxy.id } });
+    const localPair = { action: "auto-pair-local", token: `smsd_${randomBytes(32).toString("hex")}`, label: "Android somente SMS" };
+    const localGateway = await request(agent, "POST", localPair, deviceToken, 201);
+    assert.deepEqual(await request(agent, "POST", localPair, deviceToken), localGateway);
+    await request(pilot, "POST", { action: "revoke-device", deviceId: localGateway.id }, a.token);
+    await request(agent, "POST", localPair, deviceToken, 409);
+    check("SMS login pairs once with Proxy or SMS-only credentials, follows renames and respects revocation");
 
     const pair = await request(pilot, "POST", { action: "pair" }, a.token, 201);
     const node = await request(agent, "POST", { action: "pair", code: pair.code, label: "Integração HTTP SMS" }, undefined, 201);

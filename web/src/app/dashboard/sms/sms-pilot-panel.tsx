@@ -405,9 +405,9 @@ export function SmsPilotPanel({ administrator }: { administrator: boolean }) {
                   </div>
                 </li>)}
               </ul>}
-              <p className="text-sm text-muted-foreground">No app HiveNode, entre na mesma conta e abra SMS Beta para fazer o vínculo.</p>
+              <p className="text-sm text-muted-foreground">Entre na mesma conta no HiveNode Android. A partir da versão 1.1.11, o login também vincula o SMS Beta.</p>
               <Button className="w-fit" disabled={buttonDisabled} onClick={() => void mutate(async () => setPair(await write(pilot, { action: "pair" })))}>
-                <QrCode data-icon="inline-start" /> Gerar código de vínculo
+                <QrCode data-icon="inline-start" /> Gerar código para app antigo
               </Button>
               {pairValid && <div className="flex min-w-0 flex-col items-start gap-3 rounded-lg border border-border bg-muted/40 p-3">
                 <div className="self-center rounded-lg bg-white p-3"><QRCode value={pair.code} size={144} title="QR de vínculo do SMS" /></div>

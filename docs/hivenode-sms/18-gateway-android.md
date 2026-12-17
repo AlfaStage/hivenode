@@ -4,8 +4,8 @@ O gateway usa o plano móvel do próprio cliente. A API aceita um destinatário 
 
 ## Ativação
 
-1. Atualize o HiveNode Android para 1.1.6 ou superior e abra **SMS Beta** em uma conta liberada.
-2. Use o vínculo existente ou gere um código no painel. Toque em **Ativar gateway**, confirme que a operadora permite o uso e conceda as permissões de SMS e telefone.
+1. Atualize o HiveNode Android para 1.1.11 ou superior e entre por QR de login ou pelas credenciais da sua conta. Com o SMS Beta liberado, o mesmo login vincula o Android ao SMS. Aparelhos já vinculados reaproveitam sua credencial ao abrir o app atualizado.
+2. Abra **SMS Beta**, toque em **Ativar gateway**, confirme que a operadora permite o uso e conceda as permissões de SMS e telefone. Quando o Android também estiver vinculado ao Proxy, o SMS usa o nome atual desse aparelho. Para versões antigas do app, o painel oferece um código de vínculo separado.
 3. Confirme no painel que o Android está conectado. Selecione o chip no campo **Chip remetente**. O painel mostra o número da linha quando o Android consegue fornecê-lo. Nos outros casos, use o slot e a operadora para identificar o chip.
 4. Deixe o Android ligado e conectado. Após ativar o serviço, você pode minimizar o app ou bloquear a tela. A partir da versão 1.1.8, o gateway tenta retomar após uma reinicialização normal, depois do primeiro desbloqueio, ou após a atualização do app. Se alguém pausar no aparelho ou usar a opção de parada do Android, abra o HiveNode e reative o gateway. A bateria, o sinal de celular e as restrições do fabricante podem interromper o serviço.
 
