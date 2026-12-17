@@ -734,7 +734,7 @@ export default function ProxiesPage() {
                     href="/download/android"
                     className="flex items-center justify-center gap-2 w-full py-2 px-3 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 border border-amber-500/30 rounded-lg text-xs font-bold transition-all"
                   >
-                    Baixar HiveNode para Android · 1.1.10
+                    Baixar HiveNode para Android · 1.1.11
                   </a>
                 </div>
               </div>
